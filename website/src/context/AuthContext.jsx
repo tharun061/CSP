@@ -1,10 +1,33 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
 
 const AuthContext = createContext();
 
 const USERS_STORAGE_KEY = 'gramaseva_registered_users';
 const SESSION_STORAGE_KEY = 'gramaseva_active_session';
+
+const mapSupabaseUser = (u) => {
+  const profile = Array.isArray(u.provider_profiles)
+    ? u.provider_profiles[0]
+    : u.provider_profiles;
+
+  return {
+    id: u.id,
+    role: u.role,
+    fullName: u.full_name,
+    phone: u.phone,
+    password: u.password_hash,
+    district: u.district,
+    mandal: u.mandal,
+    village: u.village,
+    services: profile?.services_list || [],
+    experienceYears: profile?.experience_years || 1,
+    rating: profile?.rating || 5.0,
+    completedJobs: profile?.completed_jobs || 0,
+    verified: profile ? profile.status === 'VERIFIED' : true,
+    createdAt: u.created_at
+  };
+};
 
 export const AuthProvider = ({ children }) => {
   // Store of registered accounts
@@ -27,47 +50,69 @@ export const AuthProvider = ({ children }) => {
     }
   });
 
-  // Load registered users from live Supabase if connected
+  const refreshUsers = useCallback(async () => {
+    if (!isSupabaseConfigured || !supabase) return;
+    try {
+      const { data, error } = await supabase
+        .from('users')
+        .select('*, provider_profiles(*)')
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        console.warn('Could not load users from Supabase:', error.message);
+        return;
+      }
+
+      if (data) {
+        setUsers(data.map(mapSupabaseUser));
+      }
+    } catch (err) {
+      console.warn('Could not load users from Supabase:', err);
+    }
+  }, []);
+
+  // Load registered users from live Supabase + subscribe to realtime & focus updates
   useEffect(() => {
-    const fetchSupabaseUsers = async () => {
-      if (!isSupabaseConfigured || !supabase) return;
-      try {
-        const { data, error } = await supabase
-          .from('users')
-          .select('*, provider_profiles(*)');
+    if (!isSupabaseConfigured || !supabase) return;
 
-        if (!error && data) {
-          const mapped = data.map((u) => {
-            const profile = Array.isArray(u.provider_profiles)
-              ? u.provider_profiles[0]
-              : u.provider_profiles;
+    refreshUsers();
 
-            return {
-              id: u.id,
-              role: u.role,
-              fullName: u.full_name,
-              phone: u.phone,
-              password: u.password_hash,
-              district: u.district,
-              mandal: u.mandal,
-              village: u.village,
-              services: profile?.services_list || [],
-              experienceYears: profile?.experience_years || 1,
-              rating: profile?.rating || 5.0,
-              completedJobs: profile?.completed_jobs || 0,
-              verified: profile?.status === 'VERIFIED',
-              createdAt: u.created_at
-            };
-          });
-          setUsers(mapped);
+    const channel = supabase
+      .channel('gramaseva-users-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'users' },
+        () => {
+          refreshUsers();
         }
-      } catch (err) {
-        console.warn('Could not load users from Supabase:', err);
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'provider_profiles' },
+        () => {
+          refreshUsers();
+        }
+      )
+      .subscribe();
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        refreshUsers();
       }
     };
 
-    fetchSupabaseUsers();
-  }, []);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    const pollInterval = setInterval(refreshUsers, 15000);
+
+    return () => {
+      supabase.removeChannel(channel);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      clearInterval(pollInterval);
+    };
+  }, [refreshUsers]);
 
   useEffect(() => {
     localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(users));
@@ -83,41 +128,40 @@ export const AuthProvider = ({ children }) => {
 
   // Citizen Registration
   const registerCitizen = async ({ fullName, phone, password, district, mandal, village }) => {
-    // Check locally first
     const existing = users.find((u) => u.phone === phone);
     if (existing) {
       throw new Error('A user with this mobile number is already registered.');
     }
 
     let assignedId = `usr-${Date.now()}`;
+    let createdAt = new Date().toISOString();
 
-    // Direct write to Supabase if connected
     if (isSupabaseConfigured && supabase) {
-      try {
-        const { data, error } = await supabase
-          .from('users')
-          .insert({
-            phone,
-            full_name: fullName,
-            password_hash: password,
-            role: 'CITIZEN',
-            district,
-            mandal,
-            village,
-            preferred_language: 'en'
-          })
-          .select()
-          .single();
+      const { data, error } = await supabase
+        .from('users')
+        .insert({
+          phone,
+          full_name: fullName,
+          password_hash: password,
+          role: 'CITIZEN',
+          district,
+          mandal,
+          village,
+          preferred_language: 'en'
+        })
+        .select()
+        .single();
 
-        if (error) {
-          console.error('Supabase registration error:', error);
-          throw new Error(error.message || 'Database insert failed.');
+      if (error) {
+        if (error.code === '23505') {
+          throw new Error('A user with this mobile number is already registered.');
         }
+        throw new Error(error.message || 'Database registration failed.');
+      }
 
-        if (data) assignedId = data.id;
-      } catch (err) {
-        console.error('Failed to register in Supabase:', err);
-        throw err;
+      if (data) {
+        assignedId = data.id;
+        createdAt = data.created_at || createdAt;
       }
     }
 
@@ -130,11 +174,12 @@ export const AuthProvider = ({ children }) => {
       district,
       mandal,
       village,
-      createdAt: new Date().toISOString()
+      createdAt
     };
 
-    setUsers((prev) => [...prev, newUser]);
+    setUsers((prev) => [newUser, ...prev.filter((u) => u.phone !== phone)]);
     setCurrentUser(newUser);
+    refreshUsers();
     return newUser;
   };
 
@@ -155,48 +200,50 @@ export const AuthProvider = ({ children }) => {
     }
 
     let assignedId = `prov-${Date.now()}`;
+    let createdAt = new Date().toISOString();
+    const parsedExp = parseInt(experienceYears, 10) || 1;
 
-    // Direct write to Supabase if connected
     if (isSupabaseConfigured && supabase) {
-      try {
-        const { data: userRow, error: uErr } = await supabase
-          .from('users')
+      const { data: userRow, error: uErr } = await supabase
+        .from('users')
+        .insert({
+          phone,
+          full_name: fullName,
+          password_hash: password,
+          role: 'PROVIDER',
+          district,
+          mandal,
+          village,
+          preferred_language: 'en'
+        })
+        .select()
+        .single();
+
+      if (uErr) {
+        if (uErr.code === '23505') {
+          throw new Error('A technician with this mobile number is already registered.');
+        }
+        throw new Error(uErr.message || 'Failed to create user in database.');
+      }
+
+      if (userRow) {
+        assignedId = userRow.id;
+        createdAt = userRow.created_at || createdAt;
+
+        const { error: pErr } = await supabase
+          .from('provider_profiles')
           .insert({
-            phone,
-            full_name: fullName,
-            password_hash: password,
-            role: 'PROVIDER',
-            district,
-            mandal,
-            village,
-            preferred_language: 'en'
-          })
-          .select()
-          .single();
+            user_id: userRow.id,
+            experience_years: parsedExp,
+            rating: 5.0,
+            completed_jobs: 0,
+            status: 'VERIFIED',
+            services_list: services || []
+          });
 
-        if (uErr) {
-          throw new Error(uErr.message || 'Failed to create user in database.');
+        if (pErr) {
+          throw new Error(pErr.message || 'Failed to create technician profile in database.');
         }
-
-        if (userRow) {
-          assignedId = userRow.id;
-          // Insert provider profile
-          const { error: pErr } = await supabase
-            .from('provider_profiles')
-            .insert({
-              user_id: userRow.id,
-              experience_years: parseInt(experienceYears, 10) || 1,
-              rating: 5.0,
-              completed_jobs: 0,
-              status: 'VERIFIED',
-              services_list: services || []
-            });
-
-          if (pErr) console.warn('Provider profile insert warning:', pErr);
-        }
-      } catch (err) {
-        console.error('Failed to register provider in Supabase:', err);
-        throw err;
       }
     }
 
@@ -210,64 +257,51 @@ export const AuthProvider = ({ children }) => {
       mandal,
       village,
       services: services || [],
-      experienceYears: parseInt(experienceYears, 10) || 1,
+      experienceYears: parsedExp,
       rating: 5.0,
       completedJobs: 0,
       verified: true,
-      createdAt: new Date().toISOString()
+      createdAt
     };
 
-    setUsers((prev) => [...prev, newProvider]);
+    setUsers((prev) => [newProvider, ...prev.filter((u) => u.phone !== phone)]);
     setCurrentUser(newProvider);
+    refreshUsers();
     return newProvider;
   };
 
   // Login for Citizen or Provider
   const login = async ({ phone, password, role }) => {
-    // If Supabase is connected, query live database directly!
     if (isSupabaseConfigured && supabase) {
-      try {
-        const { data, error } = await supabase
-          .from('users')
-          .select('*, provider_profiles(*)')
-          .eq('phone', phone)
-          .eq('password_hash', password)
-          .single();
+      const { data, error } = await supabase
+        .from('users')
+        .select('*, provider_profiles(*)')
+        .eq('phone', phone)
+        .eq('password_hash', password)
+        .maybeSingle();
 
-        if (!error && data) {
-          if (role && data.role !== role) {
-            throw new Error(`This mobile number is registered as a ${data.role}, not ${role}. Please use the correct tab.`);
-          }
-
-          const profile = Array.isArray(data.provider_profiles)
-            ? data.provider_profiles[0]
-            : data.provider_profiles;
-
-          const loggedInUser = {
-            id: data.id,
-            role: data.role,
-            fullName: data.full_name,
-            phone: data.phone,
-            district: data.district,
-            mandal: data.mandal,
-            village: data.village,
-            services: profile?.services_list || [],
-            experienceYears: profile?.experience_years || 1,
-            rating: profile?.rating || 5.0,
-            completedJobs: profile?.completed_jobs || 0,
-            verified: profile?.status === 'VERIFIED',
-            createdAt: data.created_at
-          };
-
-          setCurrentUser(loggedInUser);
-          return loggedInUser;
+      if (error) {
+        console.warn('Supabase login query error:', error.message);
+      } else if (data) {
+        if (role && data.role !== role) {
+          throw new Error(`This mobile number is registered as a ${data.role}, not ${role}. Please use the correct tab.`);
         }
-      } catch (err) {
-        console.warn('Supabase login check:', err.message);
+
+        const loggedInUser = mapSupabaseUser(data);
+        setUsers((prev) => {
+          const exists = prev.some((u) => u.id === loggedInUser.id);
+          return exists
+            ? prev.map((u) => (u.id === loggedInUser.id ? loggedInUser : u))
+            : [loggedInUser, ...prev];
+        });
+        setCurrentUser(loggedInUser);
+        return loggedInUser;
+      } else {
+        throw new Error('Invalid mobile number or password. Please verify your credentials or register a new account.');
       }
     }
 
-    // Fallback to local users list
+    // Fallback to local users list when running offline or if network failed
     const user = users.find(
       (u) => u.phone === phone && u.password === password && (role ? u.role === role : true)
     );
@@ -315,7 +349,8 @@ export const AuthProvider = ({ children }) => {
         registerProvider,
         login,
         loginAdmin,
-        logout
+        logout,
+        refreshUsers
       }}
     >
       {children}

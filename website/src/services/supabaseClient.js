@@ -33,25 +33,33 @@ export const checkSupabaseStatus = async () => {
     return {
       connected: false,
       mode: 'Local Engine (Awaiting Supabase .env keys)',
-      url: supabaseUrl || 'Not set in website/.env',
-      tablesCount: 0
+      url: supabaseUrl || 'Not set in environment',
+      tablesCount: 0,
+      usersCount: 0,
+      bookingsCount: 0,
+      claimsCount: 0
     };
   }
 
   try {
-    const { count, error } = await supabase
-      .from('users')
-      .select('*', { count: 'exact', head: true });
+    const [usersRes, bookingsRes, claimsRes] = await Promise.all([
+      supabase.from('users').select('*', { count: 'exact', head: true }),
+      supabase.from('bookings').select('*', { count: 'exact', head: true }),
+      supabase.from('guarantee_claims').select('*', { count: 'exact', head: true })
+    ]);
 
-    if (error && error.code !== 'PGRST116') {
-      throw error;
+    const firstError = usersRes.error || bookingsRes.error || claimsRes.error;
+    if (firstError && firstError.code !== 'PGRST116') {
+      throw firstError;
     }
 
     return {
       connected: true,
       mode: 'Live Supabase Cloud Connected (PostgreSQL 15 + PostGIS)',
       url: supabaseUrl,
-      usersCount: count || 0
+      usersCount: usersRes.count || 0,
+      bookingsCount: bookingsRes.count || 0,
+      claimsCount: claimsRes.count || 0
     };
   } catch (err) {
     return {

@@ -22,9 +22,8 @@ import { checkSupabaseStatus } from '../services/supabaseClient';
 import { apDistricts } from '../data/apDistricts';
 
 export const AdminDashboard = () => {
-  const { currentUser, role, logout } = useAuth();
-  const { users } = useAuth();
-  const { bookings, claims, allProviders, assignWorkerB } = useDatabase();
+  const { currentUser, role, logout, users, refreshUsers } = useAuth();
+  const { bookings, claims, allProviders, assignWorkerB, refreshData, syncStatus } = useDatabase();
   const navigate = useNavigate();
 
   const [dbStatus, setDbStatus] = useState(null);
@@ -33,12 +32,20 @@ export const AdminDashboard = () => {
   const [selectedWorkerBId, setSelectedWorkerBId] = useState('');
   const [assignError, setAssignError] = useState(null);
 
+  const handleRefreshAll = async () => {
+    setDbLoading(true);
+    const [statusRes] = await Promise.all([
+      checkSupabaseStatus(),
+      refreshUsers(),
+      refreshData()
+    ]);
+    setDbStatus(statusRes);
+    setDbLoading(false);
+  };
+
   useEffect(() => {
-    // Check database health
-    checkSupabaseStatus().then((res) => {
-      setDbStatus(res);
-      setDbLoading(false);
-    });
+    // Check database health and sync latest data
+    handleRefreshAll();
   }, []);
 
   // Protect route
@@ -196,18 +203,57 @@ export const AdminDashboard = () => {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-              <span className="text-xs font-bold text-emerald-800 font-mono">
-                SYSTEM HEALTHY
-              </span>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={handleRefreshAll}
+                disabled={dbLoading || syncStatus?.syncing}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${(dbLoading || syncStatus?.syncing) ? 'animate-spin' : ''}`} />
+                <span>Sync Now</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-2.5 h-2.5 rounded-full ${
+                    dbLoading
+                      ? 'bg-amber-400 animate-pulse'
+                      : dbStatus?.connected
+                      ? 'bg-emerald-500 animate-pulse'
+                      : 'bg-red-500'
+                  }`}
+                ></span>
+                <span
+                  className={`text-xs font-bold font-mono ${
+                    dbLoading
+                      ? 'text-amber-700'
+                      : dbStatus?.connected
+                      ? 'text-emerald-800'
+                      : 'text-red-700'
+                  }`}
+                >
+                  {dbLoading ? 'CHECKING SYNC...' : dbStatus?.connected ? 'LIVE CLOUD SYNCED' : 'SYNC DISCONNECTED'}
+                </span>
+              </div>
             </div>
           </div>
+
+          {(dbStatus?.error || syncStatus?.error) && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{dbStatus?.error || syncStatus?.error}</span>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 text-xs">
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
               <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Database Mode</span>
-              <span className="font-extrabold text-slate-900">{dbStatus?.mode || 'PostgreSQL 15 (PostGIS 3.4 Enabled)'}</span>
+              <span className="font-extrabold text-slate-900">{dbStatus?.mode || 'Checking connection...'}</span>
+              {syncStatus?.lastSyncedAt && (
+                <span className="text-[10px] text-slate-500 block mt-1">
+                  Last synced: {new Date(syncStatus.lastSyncedAt).toLocaleTimeString()}
+                </span>
+              )}
             </div>
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
               <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Spatial Indexing</span>
@@ -360,7 +406,11 @@ export const AdminDashboard = () => {
                 >
                   <option value="">-- Choose Eligible Technician --</option>
                   {allProviders
-                    .filter((p) => p.id !== selectedClaimForWorkerB.originalWorkerAId)
+                    .filter(
+                      (p) =>
+                        p.id !== selectedClaimForWorkerB.originalWorkerAId &&
+                        p.fullName !== selectedClaimForWorkerB.originalWorkerAName
+                    )
                     .map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.fullName} ({p.district} • {p.services.join(', ')})

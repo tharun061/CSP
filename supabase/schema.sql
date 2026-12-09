@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS guarantee_claims (
     customer_phone VARCHAR(20) NOT NULL,
     district VARCHAR(100) NOT NULL,
     mandal VARCHAR(100) NOT NULL,
-    worker_a_id UUID NOT NULL REFERENCES users(id),
+    worker_a_id UUID REFERENCES users(id),
     worker_a_name VARCHAR(150) NOT NULL,
     worker_b_id UUID REFERENCES users(id),
     worker_b_name VARCHAR(150),
@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS guarantee_claims (
     filed_at TIMESTAMPTZ DEFAULT NOW(),
     resolved_at TIMESTAMPTZ,
     -- Core Integrity Constraint: Worker B cannot be Worker A!
-    CONSTRAINT chk_worker_b_distinct CHECK (worker_a_id != worker_b_id)
+    CONSTRAINT chk_worker_b_distinct CHECK (worker_a_id IS NULL OR worker_a_id != worker_b_id)
 );
 
 -- 8. PostGIS Spatial Discovery Stored Procedure
@@ -170,20 +170,30 @@ BEGIN
 END;
 $$;
 
--- 9. Row Level Security (RLS) Policies
+-- 9. Row Level Security (RLS) & Realtime Sync Policies
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE provider_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE services ENABLE ROW LEVEL SECURITY;
 ALTER TABLE bookings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE guarantee_claims ENABLE ROW LEVEL SECURITY;
 
--- Citizens can only view their own bookings
-CREATE POLICY "Citizens can view own bookings" 
-ON bookings FOR SELECT 
-USING (customer_phone = current_setting('request.jwt.claim.phone', true) OR current_setting('request.jwt.claim.role', true) = 'ADMIN');
+-- Permissive portal policies for GramaSeva custom-auth SPA (anon/authenticated clients)
+DROP POLICY IF EXISTS "Citizens can view own bookings" ON bookings;
+DROP POLICY IF EXISTS "Providers can view assigned bookings" ON bookings;
 
--- Providers can view bookings assigned to them
-CREATE POLICY "Providers can view assigned bookings" 
-ON bookings FOR SELECT 
-USING (provider_phone = current_setting('request.jwt.claim.phone', true) OR current_setting('request.jwt.claim.role', true) = 'ADMIN');
+CREATE POLICY "Portal public access on users" ON users FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Portal public access on provider_profiles" ON provider_profiles FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Portal public read on services" ON services FOR SELECT USING (true);
+CREATE POLICY "Portal public access on bookings" ON bookings FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Portal public access on guarantee_claims" ON guarantee_claims FOR ALL USING (true) WITH CHECK (true);
+
+-- Enable Supabase Realtime replication for live cross-device sync
+DO $$
+BEGIN
+    ALTER PUBLICATION supabase_realtime ADD TABLE users, provider_profiles, bookings, guarantee_claims;
+EXCEPTION WHEN duplicate_object THEN
+    NULL;
+END $$;
 
 
 -- ==============================================================================

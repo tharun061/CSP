@@ -13,7 +13,8 @@ import {
   Plus,
   KeyRound,
   ArrowRight,
-  Receipt
+  Receipt,
+  RefreshCw
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useDatabase } from '../context/DatabaseContext';
@@ -21,13 +22,14 @@ import { DigitalReceiptModal } from '../components/DigitalReceiptModal';
 
 export const CustomerDashboard = () => {
   const { currentUser, isAuthenticated } = useAuth();
-  const { bookings, fileGuaranteeClaim } = useDatabase();
+  const { bookings, fileGuaranteeClaim, refreshData, syncStatus } = useDatabase();
   const navigate = useNavigate();
 
   const [activeReceiptBooking, setActiveReceiptBooking] = useState(null);
   const [claimModalBooking, setClaimModalBooking] = useState(null);
   const [issueDesc, setIssueDesc] = useState('');
   const [claimSuccess, setClaimSuccess] = useState(false);
+  const [claimError, setClaimError] = useState(null);
 
   // Filter bookings for this citizen (or show recent bookings if guest demo)
   const myBookings = currentUser
@@ -39,6 +41,7 @@ export const CustomerDashboard = () => {
   const handleClaimSubmit = async (e) => {
     e.preventDefault();
     if (!claimModalBooking || !issueDesc.trim()) return;
+    setClaimError(null);
 
     try {
       await fileGuaranteeClaim({
@@ -52,7 +55,7 @@ export const CustomerDashboard = () => {
         setIssueDesc('');
       }, 2000);
     } catch (err) {
-      alert(err.message || 'Failed to submit claim.');
+      setClaimError(err.message || 'Failed to submit claim.');
     }
   };
 
@@ -103,13 +106,23 @@ export const CustomerDashboard = () => {
 
         {/* Bookings Section */}
         <div className="space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-xl font-black text-slate-900 font-serif">
               My Doorstep Service Bookings
             </h2>
-            <span className="text-xs text-slate-500 font-bold font-mono">
-              Total: {myBookings.length}
-            </span>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={refreshData}
+                disabled={syncStatus?.syncing}
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold border border-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncStatus?.syncing ? 'animate-spin' : ''}`} />
+                <span>{syncStatus?.syncing ? 'Syncing...' : 'Refresh'}</span>
+              </button>
+              <span className="text-xs text-slate-500 font-bold font-mono">
+                Total: {myBookings.length}
+              </span>
+            </div>
           </div>
 
           {myBookings.length === 0 ? (
@@ -151,7 +164,7 @@ export const CustomerDashboard = () => {
 
                     <span
                       className={`text-[11px] font-extrabold uppercase px-2.5 py-1 rounded-full ${
-                        b.status === 'COMPLETED'
+                        b.status === 'COMPLETED' || b.status === 'GUARANTEE_RESOLVED'
                           ? 'bg-emerald-100 text-emerald-800'
                           : b.status === 'GUARANTEE_CLAIMED'
                           ? 'bg-amber-100 text-amber-900'
@@ -177,7 +190,7 @@ export const CustomerDashboard = () => {
                   </div>
 
                   {/* Dual Verification OTP Card for Active Jobs */}
-                  {b.status !== 'COMPLETED' && b.status !== 'GUARANTEE_CLAIMED' && (
+                  {b.status !== 'COMPLETED' && b.status !== 'GUARANTEE_CLAIMED' && b.status !== 'GUARANTEE_RESOLVED' && (
                     <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-2">
                       <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
                         <KeyRound className="w-3.5 h-3.5 text-emerald-700" />
@@ -237,6 +250,14 @@ export const CustomerDashboard = () => {
                           <ShieldCheck className="w-3.5 h-3.5" />
                         </button>
                       </>
+                    ) : b.status === 'GUARANTEE_RESOLVED' ? (
+                      <div className="w-full p-2.5 rounded-xl bg-emerald-50 text-emerald-900 text-xs font-bold border border-emerald-200">
+                        Independent Worker B Dispatched: <strong>{b.assignedWorkerB || 'Certified Technician'}</strong> (100% Free Re-Service)
+                      </div>
+                    ) : b.status === 'GUARANTEE_CLAIMED' ? (
+                      <div className="w-full p-2.5 rounded-xl bg-amber-50 text-amber-900 text-xs font-semibold border border-amber-200">
+                        30-Day Guarantee Claim Under Review — Admin is assigning an independent Worker B.
+                      </div>
                     ) : (
                       <div className="text-xs text-slate-400 italic">
                         Technician on schedule. Verification passcodes ready.
@@ -293,6 +314,13 @@ export const CustomerDashboard = () => {
               </div>
             ) : (
               <form onSubmit={handleClaimSubmit} className="py-4 space-y-4">
+                {claimError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{claimError}</span>
+                  </div>
+                )}
+
                 <div className="p-3 rounded-2xl bg-amber-50 text-xs text-amber-900 border border-amber-200">
                   <strong>Worker A vs Worker B Rule:</strong> The database will assign an independent certified technician (Worker B) who is not the original worker to inspect and resolve this fault free of charge.
                 </div>

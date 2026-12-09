@@ -59,6 +59,7 @@ export const BookingModal = ({ service, provider, onClose, onSuccess }) => {
         providerId: provider?.id || 'prov-auto',
         providerName: provider?.fullName || (lang === 'te' ? 'మండల నిపుణుడు (ఆటో కేటాయింపు)' : 'Mandal Certified Technician (Auto-Assigned)'),
         providerPhone: provider?.phone || '9848011223',
+        customerId: currentUser?.id || null,
         customerName: fullName.trim(),
         customerPhone: phone.trim(),
         district,
